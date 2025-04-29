@@ -22,4 +22,3 @@ func _calculate_passthrough_area(sprite: AnimatedSprite2D):
 	# Set the points for mouse passthrough
 	if points.size() > 0:
 		DisplayServer.window_set_mouse_passthrough(points)
-

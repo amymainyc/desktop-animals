@@ -18,7 +18,7 @@ config/icon="res://icon.svg"
 
 [autoload]
 
-Game="*res://Game.gd"
+Game="*res://src/Game.gd"
 
 [display]
 
