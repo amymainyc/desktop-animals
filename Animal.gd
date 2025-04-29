@@ -14,7 +14,7 @@ var idle_animation_timer = null
 var is_animation_playing = false
 
 # Size properties - adjust these values to your preference
-var size_percentage = 0.1 # Cat will be 10% of screen height
+var size_percentage = 0.05 # Cat will be 5% of screen height
 
 func _ready():
 	# Set initial size based on screen
@@ -36,8 +36,7 @@ func resize_sprite():
 	
 	# Calculate the scale factor based on viewport height
 	var target_height = viewport_size.y * size_percentage
-	var sprite_height = sprite_frames.get_frame_texture("cat_idle", 0).get_height()
-	var scale_factor = target_height / sprite_height
+	var scale_factor = target_height / Game.SPRITE_SIZE
 	
 	# Apply the new scale
 	scale = Vector2(scale_factor, scale_factor)
@@ -46,8 +45,7 @@ func place_at_starting_position():
 	var viewport_size = get_viewport_rect().size
 	screen_width = viewport_size.x
 	screen_height = viewport_size.y
-	var sprite_height = sprite_frames.get_frame_texture("cat_idle", 0).get_height()
-	position = Vector2(screen_width / 2, screen_height - (scale.y * sprite_height / 2))
+	position = Vector2(screen_width / 2, screen_height - (scale.y * Game.SPRITE_SIZE / 2))
 
 func _process(delta):
 	if is_moving:
@@ -68,6 +66,8 @@ func _process(delta):
 		elif position.x > screen_width:
 			position.x = screen_width
 			direction.x *= -1 # Reverse direction
+		
+		Game._calculate_passthrough_areas(position.x, position.y)
 
 func clear_idle_animation_timer():
 	# Properly clear any existing idle animation timer
