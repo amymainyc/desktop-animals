@@ -1,4 +1,4 @@
-extends Sprite2D  # Or AnimatedSprite2D if you're using animations
+extends AnimatedSprite2D
 
 # Movement properties
 var move_speed = 100
@@ -9,21 +9,25 @@ var screen_width = 0
 var screen_height = 0
 var is_moving = false
 
-# Size properties - adjust these values to your preference
-var size_percentage = 0.1  # Cat will be 10% of screen height
+# animation properties
+var idle_animation_timer = null
+var is_animation_playing = false
 
-func _ready():	
+# Size properties - adjust these values to your preference
+var size_percentage = 0.1 # Cat will be 10% of screen height
+
+func _ready():
 	# Set initial size based on screen
 	resize_sprite()
 	
 	# Put the sprite at the bottom middle
 	place_at_starting_position()
 	
+	# Connect the animation_finished signal
+	animation_finished.connect(_on_animation_finished)
+	
 	# Set initial random direction and duration
 	start_random_movement()
-	
-	# Connect to window resize signal to adjust size when window changes
-	get_tree().root.size_changed.connect(resize_sprite)
 
 func resize_sprite():
 	# Get current viewport size
@@ -32,7 +36,8 @@ func resize_sprite():
 	
 	# Calculate the scale factor based on viewport height
 	var target_height = viewport_size.y * size_percentage
-	var scale_factor = target_height / texture.get_height()
+	var sprite_height = sprite_frames.get_frame_texture("cat_idle", 0).get_height()
+	var scale_factor = target_height / sprite_height
 	
 	# Apply the new scale
 	scale = Vector2(scale_factor, scale_factor)
@@ -41,7 +46,8 @@ func place_at_starting_position():
 	var viewport_size = get_viewport_rect().size
 	screen_width = viewport_size.x
 	screen_height = viewport_size.y
-	position = Vector2(screen_width/2, screen_height-(scale.y * texture.get_height()/2))
+	var sprite_height = sprite_frames.get_frame_texture("cat_idle", 0).get_height()
+	position = Vector2(screen_width / 2, screen_height - (scale.y * sprite_height / 2))
 
 func _process(delta):
 	if is_moving:
@@ -58,28 +64,88 @@ func _process(delta):
 		# Keep within screen bounds
 		if position.x < 0:
 			position.x = 0
-			direction.x *= -1  # Reverse direction
+			direction.x *= -1 # Reverse direction
 		elif position.x > screen_width:
 			position.x = screen_width
-			direction.x *= -1  # Reverse direction
+			direction.x *= -1 # Reverse direction
+
+func clear_idle_animation_timer():
+	# Properly clear any existing idle animation timer
+	if idle_animation_timer != null:
+		if idle_animation_timer.timeout.is_connected(Callable(self, "_play_random_idle_animation")):
+			idle_animation_timer.timeout.disconnect(Callable(self, "_play_random_idle_animation"))
+		idle_animation_timer = null
 
 func start_random_movement():
 	# Reset timer
 	move_timer = 0
 	
 	# Random movement duration between 1 and 5 seconds
-	move_duration = randf_range(1.0, 5.0)
+	move_duration = randf_range(1.0, 3.0)
 	
-	# 50% chance to move left or right
-	direction.x = 1 if randf() > 0.5 else -1
+	# Equal chance (1/3) to move left, stay still, or move right
+	var random_choice = randi() % 3 # Generates 0, 1, or 2
 	
-	# 20% chance to pause
-	if randf() < 0.2:
-		is_moving = false
+	# Always clear any pending idle animations
+	clear_idle_animation_timer()
+	
+	# Reset animation state
+	is_animation_playing = false
+	
+	if random_choice == 0 or is_moving: # Stay still
 		direction.x = 0
+		is_moving = false
+		stop() # Stop animation initially when idle
 		
-		# Create a timer to restart movement after a pause
-		var pause_timer = get_tree().create_timer(randf_range(0.5, 2.0))
-		pause_timer.timeout.connect(func(): is_moving = true)
-	else:
+		# Start the random idle animation system
+		_start_random_idle_animations()
+	elif random_choice == 1: # Move left
+		direction.x = -1
 		is_moving = true
+		is_animation_playing = true  # Mark that we're in a moving animation
+		#play("cat_walk")  # Uncomment this to play the walk animation
+		flip_h = false
+	else: # Move right
+		direction.x = 1
+		is_moving = true
+		is_animation_playing = true  # Mark that we're in a moving animation
+		#play("cat_walk")  # Uncomment this to play the walk animation
+		flip_h = true
+	
+	# If we're in idle state, create a timer to restart movement after a pause
+	if !is_moving:
+		var pause_timer = get_tree().create_timer(randf_range(2.0, 4.0))
+		pause_timer.timeout.connect(func(): start_random_movement())
+
+# Function to start the idle animation system
+func _start_random_idle_animations():
+	if is_moving:
+		return  # Don't start idle animations if we're moving
+		
+	# Create first random idle animation timer
+	idle_animation_timer = get_tree().create_timer(randf_range(0.5, 1.5))
+	idle_animation_timer.timeout.connect(Callable(self, "_play_random_idle_animation"))
+
+func _on_animation_finished():
+	if animation == "cat_idle" and !is_moving:
+		is_animation_playing = false
+		
+		# Schedule next random idle animation if we're still in idle state
+		if idle_animation_timer == null:
+			idle_animation_timer = get_tree().create_timer(randf_range(1.0, 3.0))
+			idle_animation_timer.timeout.connect(Callable(self, "_play_random_idle_animation"))
+		
+# Function to play a random idle animation
+func _play_random_idle_animation():
+	# Double-check that we're not moving before playing an idle animation
+	if is_moving:
+		return
+		
+	if !is_animation_playing:
+		# Play idle animation
+		sprite_frames.set_animation_loop("cat_idle", false)
+		play("cat_idle")
+		is_animation_playing = true
+		
+		# Clear the timer reference since it's completed
+		idle_animation_timer = null

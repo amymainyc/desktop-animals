@@ -35,7 +35,7 @@ func _update_passthrough():
 	])
 	DisplayServer.window_set_mouse_passthrough(window_polygon)
 
-func _process(_delta):
+func _process(delta):
 	# Get current mouse position
 	var mouse_position = get_viewport().get_mouse_position()
 	
@@ -66,8 +66,21 @@ func _process(_delta):
 			DisplayServer.window_set_mouse_passthrough(window_polygon)
 
 func is_point_over_sprite(sprite, point):
-	# Get the sprite's texture
-	var texture = sprite.texture
+	# Get the current texture based on sprite type
+	var texture = null
+	var offset = Vector2.ZERO
+	
+	if sprite is Sprite2D:
+		texture = sprite.texture
+		offset = sprite.offset
+	elif sprite is AnimatedSprite2D:
+		# Get the current animation and frame
+		if sprite.sprite_frames:
+			var anim = sprite.animation
+			var frame = sprite.frame
+			texture = sprite.sprite_frames.get_frame_texture(anim, frame)
+			offset = sprite.offset
+	
 	if not texture or not sprite.visible:
 		return false
 	
@@ -75,16 +88,16 @@ func is_point_over_sprite(sprite, point):
 	var global_transform = sprite.get_global_transform()
 	var local_point = global_transform.affine_inverse() * point
 	
-	# Check if point is outside the sprite's texture bounds
+	# Get texture size
 	var texture_size = texture.get_size()
-	var sprite_origin = texture_size * 0.5 * sprite.scale
+	var sprite_origin = texture_size * 0.5
 	
 	# Account for centered sprites (default in Godot)
 	local_point += sprite_origin
 	
 	# Account for sprite's offset if any
-	if sprite.offset:
-		local_point -= sprite.offset
+	if offset != Vector2.ZERO:
+		local_point -= offset
 	
 	# Scale the local point based on sprite's scale
 	local_point = Vector2(local_point.x / sprite.scale.x, local_point.y / sprite.scale.y)
@@ -94,15 +107,26 @@ func is_point_over_sprite(sprite, point):
 	   local_point.y < 0 or local_point.y >= texture.get_height():
 		return false
 	
-	# Get the pixel at this point
-	var image = texture.get_image()
-	var pixel_color = image.get_pixel(int(local_point.x), int(local_point.y))
+	# Try to get the image data to check transparency
+	var image = null
+	if texture.get_class() == "ImageTexture":
+		image = texture.get_image()
+	else:
+		# For other texture types, create a temporary image
+		image = Image.create(texture.get_width(), texture.get_height(), false, Image.FORMAT_RGBA8)
+		image.copy_from(texture.get_image())
 	
-	# Return true if pixel is not transparent (alpha > 0.1)
-	return pixel_color.a > 0.1
+	# Get the pixel at this point
+	if image:
+		var pixel_color = image.get_pixel(int(local_point.x), int(local_point.y))
+		# Return true if pixel is not transparent (alpha > 0.1)
+		return pixel_color.a > 0.1
+	
+	# Fall back to simple rectangle check if we can't check pixel transparency
+	return true
 
 func find_game_elements(node, elements):
-	# Find all visible Sprite2D nodes (or AnimatedSprite2D)
+	# Find all visible Sprite2D nodes or AnimatedSprite2D
 	if (node is Sprite2D or node is AnimatedSprite2D) and node.visible:
 		elements.append(node)
 	
