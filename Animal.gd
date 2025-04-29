@@ -14,7 +14,7 @@ var idle_animation_timer = null
 var is_animation_playing = false
 
 # Size properties - adjust these values to your preference
-var size_percentage = 0.05 # Cat will be 5% of screen height
+var size_percentage = 0.08
 
 func _ready():
 	# Set initial size based on screen
@@ -22,6 +22,9 @@ func _ready():
 	
 	# Put the sprite at the bottom middle
 	place_at_starting_position()
+
+	# Calculate passthrough for animal
+	Game._calculate_passthrough_area(self)
 	
 	# Connect the animation_finished signal
 	animation_finished.connect(_on_animation_finished)
@@ -42,9 +45,12 @@ func resize_sprite():
 	scale = Vector2(scale_factor, scale_factor)
 
 func place_at_starting_position():
-	var viewport_size = get_viewport_rect().size
-	screen_width = viewport_size.x
-	screen_height = viewport_size.y
+	# Get usable screen area (excludes taskbar)
+	var usable_rect = DisplayServer.screen_get_usable_rect()
+	screen_width = usable_rect.size.x
+	screen_height = usable_rect.size.y
+	
+	# Position the cat above the taskbar
 	position = Vector2(screen_width / 2, screen_height - (scale.y * Game.SPRITE_SIZE / 2))
 
 func _process(delta):
@@ -67,7 +73,7 @@ func _process(delta):
 			position.x = screen_width
 			direction.x *= -1 # Reverse direction
 		
-		Game._calculate_passthrough_areas(position.x, position.y)
+		Game._calculate_passthrough_area(self)
 
 func clear_idle_animation_timer():
 	# Properly clear any existing idle animation timer
