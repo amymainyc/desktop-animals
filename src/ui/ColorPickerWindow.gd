@@ -60,6 +60,8 @@ var _updating_hex: bool = false
 func _ready() -> void:
 	title = "Pick Color"
 	borderless = true
+	transparent = true
+	transparent_bg = true
 	always_on_top = true
 	transient = false
 	unfocusable = false

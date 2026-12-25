@@ -3,7 +3,24 @@ extends Window
 const UiTheme = preload("res://src/ui/PixelUiTheme.gd")
 const ColorSwatchButtonScript = preload("res://src/ui/ColorSwatchButton.gd")
 const CatPreviewStageScript = preload("res://src/ui/CatPreviewStage.gd")
+const CatTreeTabScript = preload("res://src/ui/CatTreeTab.gd")
 const ColorPickerWindowScript = preload("res://src/ui/ColorPickerWindow.gd")
+
+const WINDOW_WIDTH: int = 606
+const CAT_TREE_HEIGHT: int = 487
+const CUSTOMIZE_HEIGHT: int = 758
+
+var _active_tab: int = 0
+var _cats_tab_btn: Button = null
+var _customize_tab_btn: Button = null
+var _cat_icon_active: ImageTexture = null
+var _cat_icon_inactive: ImageTexture = null
+var _tab_active_style: StyleBoxTexture = null
+var _tab_inactive_style: StyleBoxTexture = null
+var _tab_hover_style: StyleBoxTexture = null
+
+var _cat_tree_tab: VBoxContainer = null
+var _customize_tab: MarginContainer = null
 
 var _preview_stage: VBoxContainer = null
 var _pattern_option: OptionButton = null
@@ -18,12 +35,8 @@ var _color_picker_window: Window = null
 var _active_color_btn: Button = null
 var _size_slider: HSlider = null
 var _size_value_label: Label = null
-
-var _preset_buttons: Array[Dictionary] = []
-var _preset_style_normal: StyleBoxTexture = null
-var _preset_style_hover: StyleBoxTexture = null
-var _preset_style_active: StyleBoxTexture = null
-var _preset_style_active_hover: StyleBoxTexture = null
+var _save_slot_btn: Button = null
+var _replace_slot_menu: PopupMenu = null
 
 var _title_dragging: bool = false
 var _drag_mouse_start: Vector2i = Vector2i.ZERO
@@ -35,15 +48,18 @@ var _updating_ui: bool = false
 func _ready() -> void:
 	title = "Cat Customizer"
 	borderless = true
+	transparent = true
+	transparent_bg = true
 	always_on_top = true
 	transient = false
 	unfocusable = false
-	size = Vector2i(636, 888)
-	min_size = Vector2i(600, 720)
+	size = Vector2i(WINDOW_WIDTH, CAT_TREE_HEIGHT)
+	min_size = Vector2i(WINDOW_WIDTH, CAT_TREE_HEIGHT)
 	visible = false
 
 	close_requested.connect(_close_all)
 	Game.appearance_changed.connect(_on_appearance_changed)
+	Game.custom_slots_changed.connect(_on_appearance_changed)
 
 	_color_picker_window = Window.new()
 	_color_picker_window.set_script(ColorPickerWindowScript)
@@ -52,31 +68,55 @@ func _ready() -> void:
 
 	_build_ui()
 	_sync_ui_from_game()
+	switch_tab(0)
 
 func _build_ui() -> void:
-	_preset_style_normal = UiTheme.make_pixel_box(UiTheme.COL_BTN_NORMAL, UiTheme.COL_COCOA, UiTheme.COL_BEVEL, UiTheme.COL_CREAM_BRIGHT)
-	_preset_style_hover = UiTheme.make_pixel_box(UiTheme.COL_BTN_HOVER, UiTheme.COL_COCOA_DARK, UiTheme.COL_BEVEL, Color.WHITE)
-	_preset_style_active = UiTheme.make_pixel_box(UiTheme.COL_BTN_ACTIVE, UiTheme.COL_ACTIVE_BORDER, UiTheme.COL_BLUSH_SOFT, Color.WHITE)
-	_preset_style_active_hover = UiTheme.make_pixel_box(Color.WHITE, UiTheme.COL_ACTIVE_BORDER, UiTheme.COL_BLUSH_SOFT, Color.WHITE)
+	_tab_active_style = UiTheme.make_tab_style(true, false)
+	_tab_inactive_style = UiTheme.make_tab_style(false, false)
+	_tab_hover_style = UiTheme.make_tab_style(false, true)
+	_cat_icon_active = UiTheme.make_cat_tab_icon(UiTheme.COL_COCOA)
+	_cat_icon_inactive = UiTheme.make_cat_tab_icon(UiTheme.COL_CREAM_BRIGHT)
 
 	var frame_bundle := UiTheme.make_window_frame(UiTheme.build_theme(true), "RootFrame")
 	_root_frame = frame_bundle["frame"]
 	add_child(_root_frame)
 	var shell: VBoxContainer = frame_bundle["shell"]
 
-	# --- Custom Draggable Title Bar (matching assets/window.aseprite) ---
-	var cat_tab := _build_cat_tab()
-	var tb := UiTheme.make_title_bar("Cat Customizer", cat_tab, _close_all, _on_title_bar_gui_input, 0.0)
-	shell.add_child(tb["bar"])
-	shell.add_child(tb["trim"])
+	_replace_slot_menu = PopupMenu.new()
+	_replace_slot_menu.name = "ReplaceSlotMenu"
+	_replace_slot_menu.theme = _root_frame.theme
+	_replace_slot_menu.id_pressed.connect(func(slot_id: int) -> void:
+		Game.save_current_to_custom_slot(slot_id)
+		switch_tab(0)
+	)
+	add_child(_replace_slot_menu)
 
-	var root := UiTheme.make_body_root(shell)
+	# --- Custom Draggable Cocoa Tab Bar (matching assets/window.aseprite) ---
+	shell.add_child(_build_tab_bar())
 
-	# --- Dual Cat-Tree Shelf Preview ---
+	# --- Tab 0: 12-Slot Cat Tree (window.aseprite) ---
+	_cat_tree_tab = CatTreeTabScript.new()
+	_cat_tree_tab.name = "CatTreeTab"
+	_cat_tree_tab.customize_requested.connect(func() -> void: switch_tab(1))
+	shell.add_child(_cat_tree_tab)
+
+	# --- Tab 1: Cat Customizer ---
+	_customize_tab = MarginContainer.new()
+	_customize_tab.name = "CustomizeTab"
+	_customize_tab.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_customize_tab.add_theme_constant_override("margin_left", UiTheme.PAD_OUTER)
+	_customize_tab.add_theme_constant_override("margin_right", UiTheme.PAD_OUTER)
+	_customize_tab.add_theme_constant_override("margin_top", UiTheme.PAD_OUTER)
+	_customize_tab.add_theme_constant_override("margin_bottom", UiTheme.PAD_OUTER)
+	shell.add_child(_customize_tab)
+
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", UiTheme.GAP_SECTION)
+	_customize_tab.add_child(root)
+
 	_preview_stage = CatPreviewStageScript.new()
 	root.add_child(_preview_stage)
 
-	# --- Scrollable Form Container ---
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -87,13 +127,11 @@ func _build_ui() -> void:
 	form.add_theme_constant_override("separation", UiTheme.GAP_SECTION)
 	scroll.add_child(form)
 
-	form.add_child(_build_presets_card())
 	form.add_child(_build_colors_card())
 	form.add_child(_build_size_card())
 
-	# --- Tip & Footer ---
 	var tip := Label.new()
-	tip.text = "Right-click or double-click cat to open, drag to move!"
+	tip.text = "Click a cat on Cats tab, or save up to 4 custom cats!"
 	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	tip.add_theme_color_override("font_color", UiTheme.COL_COCOA_MUTED)
@@ -101,78 +139,93 @@ func _build_ui() -> void:
 
 	root.add_child(_build_footer())
 
-func _build_cat_tab() -> PanelContainer:
+func _build_tab_bar() -> PanelContainer:
 	var px := UiTheme.PX
-	var cat_tab := PanelContainer.new()
-	var tab_style := UiTheme.make_pixel_box(
-		UiTheme.COL_CREAM, UiTheme.COL_TAN, Color(0, 0, 0, 0), UiTheme.COL_CREAM_BRIGHT,
-		float(UiTheme.GAP_INNER), float(UiTheme.GAP_INNER), true
-	)
-	cat_tab.add_theme_stylebox_override("panel", tab_style)
-	cat_tab.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bar := PanelContainer.new()
+	bar.custom_minimum_size = Vector2(0, 13 * px)
+	bar.mouse_default_cursor_shape = Control.CURSOR_MOVE
+	var tb_style := StyleBoxFlat.new()
+	tb_style.bg_color = UiTheme.COL_COCOA
+	tb_style.content_margin_left = float(3 * px)
+	tb_style.content_margin_right = float(4 * px)
+	tb_style.content_margin_top = float(2 * px)
+	tb_style.content_margin_bottom = 0.0
+	bar.add_theme_stylebox_override("panel", tb_style)
+	bar.gui_input.connect(_on_title_bar_gui_input)
 
-	var cat_tab_icon := TextureRect.new()
-	cat_tab_icon.texture = UiTheme.make_pixel_icon([
-		".#.....#.",
-		"###...###",
-		"#C#####C#",
-		"#CCCCCCC#",
-		"#C#CCC#C#",
-		"##CC#CC##",
-		".#CCCCC#.",
-		"..#####..",
-	], {
-		"#": UiTheme.COL_COCOA,
-		"C": UiTheme.COL_CREAM_BRIGHT,
-	})
-	cat_tab_icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	cat_tab_icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
-	cat_tab_icon.custom_minimum_size = Vector2(9 * px, 8 * px)
-	cat_tab_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cat_tab.add_child(cat_tab_icon)
-	return cat_tab
+	var tb_row := HBoxContainer.new()
+	tb_row.add_theme_constant_override("separation", UiTheme.GAP_INNER)
+	tb_row.mouse_filter = Control.MOUSE_FILTER_PASS
+	bar.add_child(tb_row)
 
-func _build_presets_card() -> PanelContainer:
-	var card := UiTheme.make_section_card()
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", UiTheme.GAP_INNER)
-	card.add_child(vbox)
+	_cats_tab_btn = Button.new()
+	_cats_tab_btn.text = "Cats"
+	_cats_tab_btn.icon = _cat_icon_active
+	_cats_tab_btn.focus_mode = Control.FOCUS_NONE
+	_cats_tab_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_cats_tab_btn.pressed.connect(func() -> void: switch_tab(0))
+	tb_row.add_child(_cats_tab_btn)
 
-	var sparkle_icon := UiTheme.make_pixel_icon([
-		"...#...",
-		"..#Y#..",
-		".#YYY#.",
-		"#YYYYY#",
-		".#YYY#.",
-		"..#Y#..",
-		"...#...",
-	], {
-		"#": UiTheme.COL_COCOA,
-		"Y": Color("#ffe082"),
-	})
-	vbox.add_child(UiTheme.make_section_header("Quick Presets", sparkle_icon))
+	_customize_tab_btn = Button.new()
+	_customize_tab_btn.text = "Customize"
+	_customize_tab_btn.icon = UiTheme.make_customize_tab_icon()
+	_customize_tab_btn.focus_mode = Control.FOCUS_NONE
+	_customize_tab_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_customize_tab_btn.pressed.connect(func() -> void: switch_tab(1))
+	tb_row.add_child(_customize_tab_btn)
 
-	var grid := GridContainer.new()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", UiTheme.GAP_INNER)
-	grid.add_theme_constant_override("v_separation", UiTheme.GAP_INNER)
-	vbox.add_child(grid)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tb_row.add_child(spacer)
 
-	_preset_buttons.clear()
-	for preset in Game.PRESETS:
-		var btn := Button.new()
-		btn.text = String(preset["name"])
-		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.icon = UiTheme.make_preset_swatch(preset)
-		btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		var captured_preset := preset
-		btn.pressed.connect(func() -> void:
-			Game.apply_preset(captured_preset)
+	var close_wrap := MarginContainer.new()
+	close_wrap.add_theme_constant_override("margin_bottom", 2 * px)
+	close_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	close_wrap.add_child(UiTheme.make_close_button(_close_all))
+	tb_row.add_child(close_wrap)
+	return bar
+
+func switch_tab(tab_idx: int) -> void:
+	_active_tab = clampi(tab_idx, 0, 1)
+	if _cat_tree_tab != null:
+		_cat_tree_tab.visible = (_active_tab == 0)
+	if _customize_tab != null:
+		_customize_tab.visible = (_active_tab == 1)
+
+	if _active_tab == 0 and _color_picker_window != null and _color_picker_window.visible:
+		_color_picker_window.hide()
+
+	if _cats_tab_btn != null:
+		var is_cats := (_active_tab == 0)
+		_cats_tab_btn.icon = _cat_icon_active if is_cats else _cat_icon_inactive
+		_cats_tab_btn.add_theme_stylebox_override("normal", _tab_active_style if is_cats else _tab_inactive_style)
+		_cats_tab_btn.add_theme_stylebox_override("hover", _tab_active_style if is_cats else _tab_hover_style)
+		_cats_tab_btn.add_theme_stylebox_override("pressed", _tab_active_style if is_cats else _tab_hover_style)
+		_cats_tab_btn.add_theme_color_override("font_color", UiTheme.COL_COCOA_DARK if is_cats else UiTheme.COL_CREAM_BRIGHT)
+		_cats_tab_btn.add_theme_color_override("font_hover_color", UiTheme.COL_COCOA_DARK)
+		_cats_tab_btn.add_theme_color_override("font_pressed_color", UiTheme.COL_COCOA_DARK)
+
+	if _customize_tab_btn != null:
+		var is_cust := (_active_tab == 1)
+		_customize_tab_btn.add_theme_stylebox_override("normal", _tab_active_style if is_cust else _tab_inactive_style)
+		_customize_tab_btn.add_theme_stylebox_override("hover", _tab_active_style if is_cust else _tab_hover_style)
+		_customize_tab_btn.add_theme_stylebox_override("pressed", _tab_active_style if is_cust else _tab_hover_style)
+		_customize_tab_btn.add_theme_color_override("font_color", UiTheme.COL_COCOA_DARK if is_cust else UiTheme.COL_CREAM_BRIGHT)
+		_customize_tab_btn.add_theme_color_override("font_hover_color", UiTheme.COL_COCOA_DARK)
+		_customize_tab_btn.add_theme_color_override("font_pressed_color", UiTheme.COL_COCOA_DARK)
+
+	var target_h := CAT_TREE_HEIGHT if _active_tab == 0 else CUSTOMIZE_HEIGHT
+	min_size = Vector2i(WINDOW_WIDTH, target_h)
+	size = Vector2i(WINDOW_WIDTH, target_h)
+
+	if DisplayServer.get_name() != "headless":
+		var screen_idx := DisplayServer.window_get_current_screen()
+		var usable := DisplayServer.screen_get_usable_rect(screen_idx)
+		position = Vector2i(
+			clampi(position.x, usable.position.x, maxi(usable.position.x, usable.end.x - size.x)),
+			clampi(position.y, usable.position.y, maxi(usable.position.y, usable.end.y - size.y))
 		)
-		grid.add_child(btn)
-		_preset_buttons.append({"button": btn, "preset": preset})
-
-	return card
 
 func _build_colors_card() -> PanelContainer:
 	var card := UiTheme.make_section_card()
@@ -314,6 +367,13 @@ func _build_footer() -> HBoxContainer:
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", UiTheme.GAP_SECTION)
 
+	_save_slot_btn = Button.new()
+	_save_slot_btn.text = "Save to Slot"
+	_save_slot_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_save_slot_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_save_slot_btn.pressed.connect(_on_save_to_slot_pressed)
+	footer.add_child(_save_slot_btn)
+
 	var reset_btn := Button.new()
 	reset_btn.text = "Reset Default"
 	reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -338,6 +398,31 @@ func _build_footer() -> HBoxContainer:
 	footer.add_child(quit_btn)
 
 	return footer
+
+func _on_save_to_slot_pressed() -> void:
+	if Game.editing_custom_slot >= 0 and Game.is_slot_occupied(Game.PRESETS.size() + Game.editing_custom_slot):
+		Game.save_current_to_custom_slot(Game.editing_custom_slot)
+		switch_tab(0)
+		return
+	var empty_idx := Game.find_first_empty_custom_slot()
+	if empty_idx >= 0:
+		Game.save_current_to_custom_slot(empty_idx)
+		switch_tab(0)
+		return
+	# All 4 custom slots full: let the user choose which slot to replace
+	if _replace_slot_menu != null:
+		_replace_slot_menu.clear()
+		for i in range(Game.CUSTOM_SLOT_COUNT):
+			var cat_dict: Dictionary = Game.get_slot_cat(Game.PRESETS.size() + i)
+			var cat_name: String = String(cat_dict.get("name", "Custom %d" % (i + 1)))
+			var pat_name: String = Game.PATTERN_NAMES[clampi(int(cat_dict.get("pattern_mode", 0)), 0, Game.PATTERN_NAMES.size() - 1)]
+			_replace_slot_menu.add_item("Replace %s (%s)" % [cat_name, pat_name], i)
+		var btn_rect := _save_slot_btn.get_global_rect()
+		var popup_pos := Vector2i(position.x + int(btn_rect.position.x), position.y + int(btn_rect.position.y))
+		_replace_slot_menu.position = popup_pos
+		_replace_slot_menu.reset_size()
+		_replace_slot_menu.position.y -= _replace_slot_menu.size.y + 4
+		_replace_slot_menu.popup()
 
 func _make_field_label(text_val: String) -> Label:
 	var lbl := Label.new()
@@ -430,29 +515,27 @@ func _sync_ui_from_game() -> void:
 		_size_slider.value = Game.size_percentage
 	_update_pattern_row_visibility()
 	_update_size_label()
-	_update_preset_highlights()
+	_update_save_button_state()
 	if _preview_stage != null:
 		_preview_stage.sync_appearance()
+	if _cat_tree_tab != null:
+		_cat_tree_tab.refresh_slots()
 	_updating_ui = false
 
-func _update_preset_highlights() -> void:
-	for entry in _preset_buttons:
-		var btn: Button = entry["button"]
-		var p: Dictionary = entry["preset"]
-		var matches: bool = (
-			Game.pattern_mode == int(p["pattern_mode"])
-			and Game.fur_color.is_equal_approx(p["fur_color"])
-			and Game.secondary_color.is_equal_approx(p["secondary_color"])
-			and Game.tertiary_color.is_equal_approx(p["tertiary_color"])
-			and Game.eye_color.is_equal_approx(p["eye_color"])
-			and Game.nose_color.is_equal_approx(p["nose_color"])
-		)
-		if matches:
-			btn.add_theme_stylebox_override("normal", _preset_style_active)
-			btn.add_theme_stylebox_override("hover", _preset_style_active_hover)
-		else:
-			btn.add_theme_stylebox_override("normal", _preset_style_normal)
-			btn.add_theme_stylebox_override("hover", _preset_style_hover)
+func _update_save_button_state() -> void:
+	if _save_slot_btn == null:
+		return
+	_save_slot_btn.disabled = false
+	if Game.editing_custom_slot >= 0 and Game.is_slot_occupied(Game.PRESETS.size() + Game.editing_custom_slot):
+		var slot_num := Game.editing_custom_slot + 1
+		_save_slot_btn.text = "Update Custom %d" % slot_num
+		_save_slot_btn.tooltip_text = "Save changes into Custom %d" % slot_num
+	elif Game.find_first_empty_custom_slot() >= 0:
+		_save_slot_btn.text = "Save to Slot"
+		_save_slot_btn.tooltip_text = "Save this cat to an empty Cat Tree slot"
+	else:
+		_save_slot_btn.text = "Replace Slot..."
+		_save_slot_btn.tooltip_text = "Choose a custom slot to replace"
 
 func _update_pattern_row_visibility() -> void:
 	if _secondary_row != null:
@@ -466,10 +549,15 @@ func _update_size_label() -> void:
 		_size_value_label.text = "%d%%" % pct
 
 func _process(delta: float) -> void:
-	if visible and _preview_stage != null:
+	if not visible:
+		return
+	if _active_tab == 0 and _cat_tree_tab != null:
+		_cat_tree_tab.step_animation(delta)
+	elif _active_tab == 1 and _preview_stage != null:
 		_preview_stage.step_animation(delta)
 
 func open_window() -> void:
+	switch_tab(0)
 	_sync_ui_from_game()
 	if DisplayServer.get_name() != "headless":
 		var screen_idx := DisplayServer.window_get_current_screen()

@@ -136,21 +136,74 @@ static func make_close_button(on_pressed: Callable) -> TextureButton:
 	close_btn.pressed.connect(on_pressed)
 	return close_btn
 
+static func make_rounded_window_style(fill: Color, border: Color) -> StyleBoxTexture:
+	var sz := 13
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(sz):
+		var dist_y := mini(y, sz - 1 - y)
+		for x in range(sz):
+			var dist_x := mini(x, sz - 1 - x)
+			if dist_y == 0:
+				if dist_x < 3:
+					continue
+				img.set_pixel(x, y, border)
+			elif dist_y == 1:
+				if dist_x == 0:
+					continue
+				img.set_pixel(x, y, border if dist_x <= 2 else fill)
+			else:
+				img.set_pixel(x, y, border if dist_x == 0 else fill)
+	img.resize(sz * PX, sz * PX, Image.INTERPOLATE_NEAREST)
+	var sb := StyleBoxTexture.new()
+	sb.texture = ImageTexture.create_from_image(img)
+	var slice := float(4 * PX)
+	sb.texture_margin_left = slice
+	sb.texture_margin_right = slice
+	sb.texture_margin_top = slice
+	sb.texture_margin_bottom = slice
+	sb.content_margin_left = float(PX)
+	sb.content_margin_right = float(PX)
+	sb.content_margin_top = float(PX)
+	sb.content_margin_bottom = float(PX)
+	return sb
+
+static func make_bottom_bar_style(fill: Color, top_border: Color) -> StyleBoxTexture:
+	var sz := 13
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(sz):
+		for x in range(sz):
+			if y == 0:
+				img.set_pixel(x, y, top_border)
+			elif y == sz - 1:
+				var dist_x := mini(x, sz - 1 - x)
+				if dist_x < 2:
+					continue
+				img.set_pixel(x, y, fill)
+			else:
+				img.set_pixel(x, y, fill)
+	img.resize(sz * PX, sz * PX, Image.INTERPOLATE_NEAREST)
+	var sb := StyleBoxTexture.new()
+	sb.texture = ImageTexture.create_from_image(img)
+	var slice := float(3 * PX)
+	sb.texture_margin_left = slice
+	sb.texture_margin_right = slice
+	sb.texture_margin_top = float(PX)
+	sb.texture_margin_bottom = slice
+	sb.content_margin_left = float(PAD_OUTER)
+	sb.content_margin_right = float(PAD_OUTER)
+	sb.content_margin_top = float(PAD_CARD)
+	sb.content_margin_bottom = float(PAD_CARD)
+	return sb
+
 static func make_window_frame(ui_theme: Theme, frame_name: String) -> Dictionary:
 	var frame := PanelContainer.new()
 	frame.name = frame_name
 	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	frame.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	frame.theme = ui_theme
-
-	var outer_style := StyleBoxFlat.new()
-	outer_style.bg_color = COL_CREAM
-	outer_style.border_color = COL_COCOA
-	outer_style.border_width_left = PX
-	outer_style.border_width_right = PX
-	outer_style.border_width_top = PX
-	outer_style.border_width_bottom = PX
-	frame.add_theme_stylebox_override("panel", outer_style)
+	frame.add_theme_stylebox_override("panel", make_rounded_window_style(COL_CREAM, COL_COCOA))
 
 	var shell := VBoxContainer.new()
 	shell.add_theme_constant_override("separation", 0)
@@ -166,12 +219,12 @@ static func make_title_bar(
 	bottom_margin: float = float(GAP_INNER)
 ) -> Dictionary:
 	var bar := PanelContainer.new()
-	bar.custom_minimum_size = Vector2(0, 45)
+	bar.custom_minimum_size = Vector2(0, 13 * PX)
 	bar.mouse_default_cursor_shape = Control.CURSOR_MOVE
 	var tb_style := StyleBoxFlat.new()
 	tb_style.bg_color = COL_COCOA
 	tb_style.content_margin_left = float(PAD_OUTER)
-	tb_style.content_margin_right = float(PAD_OUTER)
+	tb_style.content_margin_right = float(4 * PX)
 	tb_style.content_margin_top = float(GAP_INNER)
 	tb_style.content_margin_bottom = bottom_margin
 	bar.add_theme_stylebox_override("panel", tb_style)
@@ -425,3 +478,114 @@ static func make_shelf_tex(w_px: int = 150, h_px: int = 9) -> ImageTexture:
 				img.set_pixel(px + dx, y, c)
 	img.resize(w_px * PX, h_px * PX, Image.INTERPOLATE_NEAREST)
 	return ImageTexture.create_from_image(img)
+
+static func make_tab_style(is_active: bool, is_hover: bool = false) -> StyleBoxTexture:
+	var fill := COL_CREAM if is_active else (COL_TAN if is_hover else COL_TAN_DARK)
+	var bevel_r := COL_TAN if is_active else COL_COCOA_DARK
+	var sz := 13
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(sz):
+		var cut := 0
+		if y == 0:
+			cut = 3
+		elif y == 1:
+			cut = 1
+		for x in range(cut, sz - cut):
+			if x == sz - cut - 1 and y >= 2:
+				img.set_pixel(x, y, bevel_r)
+			elif y == 0 and x >= sz - cut - 2:
+				img.set_pixel(x, y, bevel_r)
+			elif y == 1 and x >= sz - cut - 1:
+				img.set_pixel(x, y, bevel_r)
+			else:
+				img.set_pixel(x, y, fill)
+	img.resize(sz * PX, sz * PX, Image.INTERPOLATE_NEAREST)
+	var sb := StyleBoxTexture.new()
+	sb.texture = ImageTexture.create_from_image(img)
+	var slice := float(4 * PX)
+	sb.texture_margin_left = slice
+	sb.texture_margin_right = slice
+	sb.texture_margin_top = slice
+	sb.texture_margin_bottom = float(PX)
+	sb.content_margin_left = 10.0
+	sb.content_margin_right = 10.0
+	sb.content_margin_top = 4.0
+	sb.content_margin_bottom = 4.0
+	return sb
+
+static func make_cat_tab_icon(stroke_col: Color = COL_COCOA) -> ImageTexture:
+	# Exact 11x7 cat face from assets/window.aseprite Layer 4 (x=4..14, y=5..11)
+	return make_pixel_icon([
+		".##.....##.",
+		".#.#####.#.",
+		".#.......#.",
+		"##.#...#.##",
+		".#...#...#.",
+		"##.......##",
+		"..#######..",
+	], {
+		"#": stroke_col,
+	})
+
+static func make_customize_tab_icon() -> ImageTexture:
+	return make_pixel_icon([
+		"..#####..",
+		".#CCCCP#.",
+		"#C#CC#PP#",
+		"#CCCCCC#.",
+		"#C#CCC#..",
+		"#C#C#C#..",
+		".#CCC#...",
+		"..###....",
+	], {
+		"#": COL_COCOA,
+		"C": COL_CREAM_BRIGHT,
+		"P": COL_BLUSH,
+	})
+
+static func make_cubby_arch_outline_tex(border_col: Color, w_px: int = 34, h_px: int = 31) -> ImageTexture:
+	var img := Image.create(w_px, h_px, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(h_px):
+		var cut := 0
+		if y == 0:
+			cut = 4
+		elif y == 1:
+			cut = 2
+		elif y <= 3:
+			cut = 1
+		var prev_cut := 0
+		if y - 1 == 0:
+			prev_cut = 4
+		elif y - 1 == 1:
+			prev_cut = 2
+		elif y - 1 <= 3 and y - 1 >= 0:
+			prev_cut = 1
+		for x in range(cut, w_px - cut):
+			var on_edge := (
+				y == 0
+				or y == h_px - 1
+				or x == cut
+				or x == w_px - cut - 1
+				or (y > 0 and (x < prev_cut or x >= w_px - prev_cut))
+			)
+			if on_edge:
+				img.set_pixel(x, y, border_col)
+	img.resize(w_px * PX, h_px * PX, Image.INTERPOLATE_NEAREST)
+	return ImageTexture.create_from_image(img)
+
+static func make_plus_icon(col: Color) -> ImageTexture:
+	return make_pixel_icon([
+		"...###...",
+		"...###...",
+		"...###...",
+		"#########",
+		"#########",
+		"#########",
+		"...###...",
+		"...###...",
+		"...###...",
+	], {
+		"#": col,
+	})
