@@ -1,15 +1,27 @@
 extends Node2D
 
+const TaskbarMonitorScript = preload("res://src/platform/TaskbarMonitor.gd")
+
 @onready var cat: AnimatedSprite2D = $AnimatedSprite2D
 @onready var customizer: Window = $CustomizerWindow
 
 var _tray_icon: StatusIndicator = null
 var _tray_menu: PopupMenu = null
 var _icon_update_timer: Timer = null
+var _taskbar_monitor: Node = null
 
 func _ready() -> void:
-	# Prevent subwindows from embedding inside the transparent click-through overlay
+	# Prevent subwindows from embedding inside the tiny cat window
 	get_viewport().gui_embed_subwindows = false
+
+	if DisplayServer.get_name() != "headless":
+		var main_win := get_window()
+		if main_win != null:
+			main_win.transparent_bg = true
+			main_win.transparent = true
+			main_win.borderless = true
+			main_win.always_on_top = true
+			main_win.unfocusable = true
 
 	if cat != null and cat.has_signal("customize_requested"):
 		cat.customize_requested.connect(_open_customizer)
@@ -23,6 +35,11 @@ func _ready() -> void:
 	_icon_update_timer.timeout.connect(_refresh_app_icons)
 
 	Game.appearance_changed.connect(_on_appearance_changed)
+
+	_taskbar_monitor = TaskbarMonitorScript.new()
+	_taskbar_monitor.name = "TaskbarMonitor"
+	_taskbar_monitor.taskbar_visibility_changed.connect(Game.set_taskbar_hidden)
+	add_child(_taskbar_monitor)
 
 	_setup_status_indicator()
 	_refresh_app_icons()

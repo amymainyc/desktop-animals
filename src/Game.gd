@@ -2,6 +2,7 @@ extends Node
 
 signal appearance_changed()
 signal custom_slots_changed()
+signal taskbar_state_changed(is_hidden: bool)
 
 const CatPresets = preload("res://src/cat/CatPresets.gd")
 const CatFaceIconRenderer = preload("res://src/cat/CatFaceIconRenderer.gd")
@@ -38,6 +39,7 @@ var size_percentage: float = DEFAULT_SIZE_PERCENT
 var custom_slots: Array = [null, null, null, null]
 var selected_slot: int = -1
 var editing_custom_slot: int = -1
+var taskbar_hidden: bool = false
 
 var _icon_renderer: RefCounted = CatFaceIconRenderer.new()
 
@@ -236,56 +238,32 @@ func apply_shader_params(mat: ShaderMaterial) -> void:
 	mat.set_shader_parameter("nose_color", nose_color)
 	mat.set_shader_parameter("pattern_mode", pattern_mode)
 
-func get_local_usable_rect(viewport: Viewport) -> Rect2:
-	var vp_size: Vector2 = Vector2(1280.0, 720.0)
-	if viewport != null:
-		var visible := viewport.get_visible_rect()
-		if visible.size.x > 0.0 and visible.size.y > 0.0:
-			vp_size = visible.size
+func set_taskbar_hidden(hidden: bool) -> void:
+	if taskbar_hidden == hidden:
+		return
+	taskbar_hidden = hidden
+	taskbar_state_changed.emit(hidden)
 
+func select_screen_bounds_rect(usable_rect: Rect2i, full_rect: Rect2i, is_hidden: bool) -> Rect2i:
+	return full_rect if is_hidden else usable_rect
+
+func get_local_usable_rect(_viewport: Viewport) -> Rect2:
 	if DisplayServer.get_name() == "headless":
-		return Rect2(Vector2.ZERO, vp_size)
-
-	var win_size := DisplayServer.window_get_size()
-	if win_size.x <= 0 or win_size.y <= 0:
-		return Rect2(Vector2.ZERO, vp_size)
+		return Rect2(Vector2.ZERO, Vector2(1280.0, 720.0))
 
 	var screen_idx := DisplayServer.window_get_current_screen()
 	var usable_rect := DisplayServer.screen_get_usable_rect(screen_idx)
-	var win_pos := DisplayServer.window_get_position()
+	var full_rect := Rect2i(
+		DisplayServer.screen_get_position(screen_idx),
+		DisplayServer.screen_get_size(screen_idx)
+	)
+	var active_rect := select_screen_bounds_rect(usable_rect, full_rect, taskbar_hidden)
+	return Rect2(Vector2(active_rect.position), Vector2(active_rect.size))
 
-	var scale_to_vp := Vector2(vp_size.x / float(win_size.x), vp_size.y / float(win_size.y))
-	var local_pos := Vector2(usable_rect.position - win_pos) * scale_to_vp
-	var local_size := Vector2(usable_rect.size) * scale_to_vp
-	return Rect2(local_pos, local_size)
-
-func update_passthrough(sprite: AnimatedSprite2D) -> void:
-	if sprite == null or DisplayServer.get_name() == "headless":
-		return
-
-	var x := sprite.position.x
-	var y := sprite.position.y
-	var sx := sprite.scale.x
-	var sy := sprite.scale.y
-
-	var raw_points := PackedVector2Array([
-		Vector2(x - CAT_WIDTH * sx, y - CAT_HEIGHT * sy),
-		Vector2(x - CAT_WIDTH * sx, y + (SPRITE_SIZE * 0.5) * sy),
-		Vector2(x + CAT_WIDTH * sx, y + (SPRITE_SIZE * 0.5) * sy),
-		Vector2(x + CAT_WIDTH * sx, y - CAT_HEIGHT * sy),
-	])
-
-	var vp := sprite.get_viewport()
-	if vp == null:
-		return
-
-	var xform := vp.get_final_transform()
-	var points := PackedVector2Array()
-	for pt in raw_points:
-		points.append(xform * pt)
-
-	if points.size() > 0:
-		DisplayServer.window_set_mouse_passthrough(points)
+func update_passthrough(_sprite: AnimatedSprite2D) -> void:
+	# Main window is tightly sized to the cat itself, so no full-screen
+	# mouse-passthrough polygon is needed (prevents Steam/DWM conflicts).
+	pass
 
 func _calculate_passthrough_area(sprite: AnimatedSprite2D) -> void:
 	update_passthrough(sprite)

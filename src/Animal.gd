@@ -5,29 +5,36 @@ signal customize_requested()
 const CAT_SHADER: Shader = preload("res://src/cat_recolor.gdshader")
 const PATTERN_MASK: Texture2D = preload("res://assets/cat_black_and_white.png")
 const STRIPED_MASK: Texture2D = preload("res://assets/cat_striped_mask.png")
+const CatSilhouetteCache = preload("res://src/cat/CatSilhouetteCache.gd")
 
 const WALK_SPEED_PER_SCALE: float = 16.0
+const VERTICAL_GLIDE_SPEED: float = 320.0
 const DRAG_THRESHOLD: float = 6.0
-const USABLE_RECT_CHECK_INTERVAL: float = 1.0
+const USABLE_RECT_CHECK_INTERVAL: float = 0.5
 
 # Movement state
 var direction := Vector2.ZERO
 var move_timer: float = 0.0
 var move_duration: float = 0.0
 var is_moving: bool = false
+var desktop_position: Vector2 = Vector2.ZERO
+var _window_dim: int = 96
+var _target_y: float = 0.0
 
-# Screen bounds in viewport coordinates
+# Screen bounds in desktop coordinates
 var usable_bounds: Rect2 = Rect2(0, 0, 1280, 720)
 var _usable_rect_check_accum: float = 0.0
 
 # Interaction / drag state
 var is_dragging: bool = false
 var _pointer_down: bool = false
-var _drag_press_pos: Vector2 = Vector2.ZERO
+var _drag_press_screen_x: float = 0.0
 var _drag_offset_x: float = 0.0
 
 # Rendering & timers
 var _shader_material: ShaderMaterial = null
+var _silhouette: RefCounted = CatSilhouetteCache.new()
+var _last_mask_key: String = ""
 var _pause_timer: Timer = null
 var _idle_anim_timer: Timer = null
 
@@ -62,13 +69,16 @@ func _ready() -> void:
 
 	# Connect signals
 	animation_finished.connect(_on_animation_finished)
+	frame_changed.connect(func() -> void: _update_silhouette_passthrough())
 	Game.appearance_changed.connect(_on_appearance_changed)
+	Game.taskbar_state_changed.connect(_on_taskbar_state_changed)
 	var vp := get_viewport()
 	if vp != null:
 		vp.size_changed.connect(_on_viewport_size_changed)
 
 	# Size & place cat on the taskbar
 	resize_sprite()
+	_update_silhouette_passthrough(true)
 	place_at_starting_position()
 	Game.update_passthrough(self)
 
@@ -78,6 +88,20 @@ func _ready() -> void:
 func _sync_facing_shader() -> void:
 	if _shader_material != null:
 		_shader_material.set_shader_parameter("flip_calico", not flip_h)
+	_update_silhouette_passthrough()
+
+func _update_silhouette_passthrough(force: bool = false) -> void:
+	var key := "%s:%d:%d:%d" % [String(animation), frame, 1 if flip_h else 0, _window_dim]
+	if not force and key == _last_mask_key:
+		return
+	_last_mask_key = key
+	if DisplayServer.get_name() == "headless":
+		return
+	var poly: PackedVector2Array = _silhouette.get_window_polygon(
+		String(animation), frame, flip_h, position, scale, _window_dim
+	)
+	if poly.size() >= 3:
+		DisplayServer.window_set_mouse_passthrough(poly)
 
 func _on_appearance_changed() -> void:
 	Game.apply_shader_params(_shader_material)
@@ -86,19 +110,43 @@ func _on_appearance_changed() -> void:
 	_sync_to_screen_bounds(true)
 	Game.update_passthrough(self)
 
+func _on_taskbar_state_changed(_is_hidden: bool) -> void:
+	_sync_to_screen_bounds(true, false)
+	Game.update_passthrough(self)
+
 func _on_viewport_size_changed() -> void:
 	resize_sprite()
 	_sync_to_screen_bounds(true)
 	Game.update_passthrough(self)
 
 func resize_sprite() -> void:
-	var vp := get_viewport()
-	var vp_height: float = vp.get_visible_rect().size.y if vp != null else 720.0
-	if vp_height <= 0.0:
-		vp_height = 720.0
-	var target_height: float = vp_height * Game.size_percentage
+	var screen_h: float = 720.0
+	if DisplayServer.get_name() != "headless":
+		var screen_idx := DisplayServer.window_get_current_screen()
+		var s_size := DisplayServer.screen_get_size(screen_idx)
+		if s_size.y > 0:
+			screen_h = float(s_size.y)
+	var target_height: float = screen_h * Game.size_percentage
 	var scale_factor: float = maxf(target_height / Game.SPRITE_SIZE, 0.5)
 	scale = Vector2(scale_factor, scale_factor)
+	_window_dim = maxi(16, int(ceil(Game.SPRITE_SIZE * scale_factor)))
+	if DisplayServer.get_name() != "headless":
+		var main_win := get_window()
+		if main_win != null:
+			main_win.min_size = Vector2i(16, 16)
+		DisplayServer.window_set_size(Vector2i(_window_dim, _window_dim))
+		var half := float(_window_dim) * 0.5
+		position = Vector2(half, half)
+	_update_silhouette_passthrough()
+
+func _sync_window_position() -> void:
+	if DisplayServer.get_name() == "headless":
+		position = desktop_position
+		return
+	var half := float(_window_dim) * 0.5
+	var win_x := int(round(desktop_position.x - half))
+	var win_y := int(round(desktop_position.y - half))
+	DisplayServer.window_set_position(Vector2i(win_x, win_y))
 
 func get_horizontal_bounds() -> Vector2:
 	var half_w := Game.CAT_WIDTH * scale.x
@@ -109,20 +157,25 @@ func get_horizontal_bounds() -> Vector2:
 		return Vector2(mid, mid)
 	return Vector2(min_x, max_x)
 
-func _sync_to_screen_bounds(clamp_x: bool = true) -> void:
+func _sync_to_screen_bounds(clamp_x: bool = true, instant_y: bool = true) -> void:
 	usable_bounds = Game.get_local_usable_rect(get_viewport())
-	var half_h := (Game.SPRITE_SIZE * 0.5) * scale.y
-	position.y = usable_bounds.end.y - half_h
+	var half_h := float(_window_dim) * 0.5
+	_target_y = usable_bounds.end.y - half_h
+	if instant_y:
+		desktop_position.y = _target_y
 	if clamp_x:
 		var bounds := get_horizontal_bounds()
-		position.x = clampf(position.x, bounds.x, bounds.y)
+		desktop_position.x = clampf(desktop_position.x, bounds.x, bounds.y)
+	_sync_window_position()
 
 func place_at_starting_position() -> void:
 	usable_bounds = Game.get_local_usable_rect(get_viewport())
-	var half_h := (Game.SPRITE_SIZE * 0.5) * scale.y
+	var half_h := float(_window_dim) * 0.5
 	var bounds := get_horizontal_bounds()
 	var center_x := usable_bounds.position.x + usable_bounds.size.x * 0.5
-	position = Vector2(clampf(center_x, bounds.x, bounds.y), usable_bounds.end.y - half_h)
+	desktop_position = Vector2(clampf(center_x, bounds.x, bounds.y), usable_bounds.end.y - half_h)
+	_target_y = desktop_position.y
+	_sync_window_position()
 
 func reset_position() -> void:
 	place_at_starting_position()
@@ -136,8 +189,13 @@ func _process(delta: float) -> void:
 		_usable_rect_check_accum = 0.0
 		var new_usable := Game.get_local_usable_rect(get_viewport())
 		if not new_usable.is_equal_approx(usable_bounds):
-			_sync_to_screen_bounds(true)
+			_sync_to_screen_bounds(true, false)
 			Game.update_passthrough(self)
+
+	# Smoothly glide vertically when the taskbar appears or disappears
+	if not is_equal_approx(desktop_position.y, _target_y):
+		desktop_position.y = move_toward(desktop_position.y, _target_y, VERTICAL_GLIDE_SPEED * delta)
+		_sync_window_position()
 
 	if is_dragging or not is_moving:
 		return
@@ -148,21 +206,21 @@ func _process(delta: float) -> void:
 		return
 
 	var walk_speed := WALK_SPEED_PER_SCALE * scale.x
-	position.x += direction.x * walk_speed * delta
+	desktop_position.x += direction.x * walk_speed * delta
 
 	var bounds := get_horizontal_bounds()
-	if position.x <= bounds.x:
-		position.x = bounds.x
+	if desktop_position.x <= bounds.x:
+		desktop_position.x = bounds.x
 		direction.x = 1.0
 		flip_h = true
 		_sync_facing_shader()
-	elif position.x >= bounds.y:
-		position.x = bounds.y
+	elif desktop_position.x >= bounds.y:
+		desktop_position.x = bounds.y
 		direction.x = -1.0
 		flip_h = false
 		_sync_facing_shader()
 
-	Game.update_passthrough(self)
+	_sync_window_position()
 
 func _stop_timers() -> void:
 	if _pause_timer != null:
@@ -201,6 +259,7 @@ func _enter_idle_state() -> void:
 	animation = "cat_idle"
 	stop()
 	frame = 0
+	_update_silhouette_passthrough()
 
 	if _idle_anim_timer != null:
 		_idle_anim_timer.start(randf_range(0.5, 1.5))
@@ -216,6 +275,7 @@ func _start_walk(dir: int) -> void:
 	flip_h = direction.x > 0.0
 	_sync_facing_shader()
 	play("cat_walk")
+	_update_silhouette_passthrough()
 
 func _on_animation_finished() -> void:
 	if is_moving or is_dragging:
@@ -234,10 +294,17 @@ func _play_idle_animation() -> void:
 		play("cat_idle")
 
 func _is_point_on_cat(pt: Vector2) -> bool:
+	if DisplayServer.get_name() != "headless":
+		if pt.x < 0.0 or pt.x > float(_window_dim) or pt.y < 0.0 or pt.y > float(_window_dim):
+			return false
+		var origin := position - Vector2(16.0 * scale.x, 16.0 * scale.y)
+		var sx := int(floor((pt.x - origin.x) / maxf(scale.x, 0.001)))
+		var sy := int(floor((pt.y - origin.y) / maxf(scale.y, 0.001)))
+		return _silhouette.is_pixel_opaque(String(animation), frame, flip_h, Vector2i(sx, sy))
 	var half_w := Game.CAT_WIDTH * scale.x
-	var top := position.y - Game.CAT_HEIGHT * scale.y
-	var bottom := position.y + (Game.SPRITE_SIZE * 0.5) * scale.y
-	return pt.x >= position.x - half_w and pt.x <= position.x + half_w and pt.y >= top and pt.y <= bottom
+	var top := desktop_position.y - Game.CAT_HEIGHT * scale.y
+	var bottom := desktop_position.y + (Game.SPRITE_SIZE * 0.5) * scale.y
+	return pt.x >= desktop_position.x - half_w and pt.x <= desktop_position.x + half_w and pt.y >= top and pt.y <= bottom
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
@@ -255,14 +322,14 @@ func _input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 					return
 				_pointer_down = true
-				_drag_press_pos = mb.position
-				_drag_offset_x = position.x - mb.position.x
+				var screen_mouse_x := float(DisplayServer.mouse_get_position().x) if DisplayServer.get_name() != "headless" else mb.position.x
+				_drag_press_screen_x = screen_mouse_x
+				_drag_offset_x = desktop_position.x - screen_mouse_x
 			elif not mb.pressed:
 				if is_dragging:
 					is_dragging = false
 					_pointer_down = false
 					_enter_idle_state()
-					Game.update_passthrough(self)
 					get_viewport().set_input_as_handled()
 				elif _pointer_down:
 					_pointer_down = false
@@ -272,7 +339,8 @@ func _input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 	elif event is InputEventMouseMotion and _pointer_down:
 		var mm := event as InputEventMouseMotion
-		if not is_dragging and absf(mm.position.x - _drag_press_pos.x) >= DRAG_THRESHOLD:
+		var cur_mouse_x := float(DisplayServer.mouse_get_position().x) if DisplayServer.get_name() != "headless" else mm.position.x
+		if not is_dragging and absf(cur_mouse_x - _drag_press_screen_x) >= DRAG_THRESHOLD:
 			is_dragging = true
 			_stop_timers()
 			is_moving = false
@@ -281,6 +349,6 @@ func _input(event: InputEvent) -> void:
 			frame = 0
 		if is_dragging:
 			var bounds := get_horizontal_bounds()
-			position.x = clampf(mm.position.x + _drag_offset_x, bounds.x, bounds.y)
-			Game.update_passthrough(self)
+			desktop_position.x = clampf(cur_mouse_x + _drag_offset_x, bounds.x, bounds.y)
+			_sync_window_position()
 			get_viewport().set_input_as_handled()
