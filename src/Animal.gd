@@ -1,157 +1,286 @@
 extends AnimatedSprite2D
 
-# Movement properties
-var move_speed = 100
-var direction = Vector2.ZERO
-var move_timer = 0
-var move_duration = 0
-var screen_width = 0
-var screen_height = 0
-var is_moving = false
+signal customize_requested()
 
-# animation properties
-var idle_animation_timer = null
-var is_animation_playing = false
+const CAT_SHADER: Shader = preload("res://src/cat_recolor.gdshader")
+const PATTERN_MASK: Texture2D = preload("res://assets/cat_black_and_white.png")
+const STRIPED_MASK: Texture2D = preload("res://assets/cat_striped_mask.png")
 
-# Size properties - adjust these values to your preference
-var size_percentage = 0.08
+const WALK_SPEED_PER_SCALE: float = 16.0
+const DRAG_THRESHOLD: float = 6.0
+const USABLE_RECT_CHECK_INTERVAL: float = 1.0
 
-func _ready():
-	# Set initial size based on screen
-	resize_sprite()
-	
-	# Put the sprite at the bottom middle
-	place_at_starting_position()
+# Movement state
+var direction := Vector2.ZERO
+var move_timer: float = 0.0
+var move_duration: float = 0.0
+var is_moving: bool = false
 
-	# Calculate passthrough for animal
-	Game._calculate_passthrough_area(self)
-	
-	# Connect the animation_finished signal
+# Screen bounds in viewport coordinates
+var usable_bounds: Rect2 = Rect2(0, 0, 1280, 720)
+var _usable_rect_check_accum: float = 0.0
+
+# Interaction / drag state
+var is_dragging: bool = false
+var _pointer_down: bool = false
+var _drag_press_pos: Vector2 = Vector2.ZERO
+var _drag_offset_x: float = 0.0
+
+# Rendering & timers
+var _shader_material: ShaderMaterial = null
+var _pause_timer: Timer = null
+var _idle_anim_timer: Timer = null
+
+func _ready() -> void:
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	# Create palette-recolor shader material
+	_shader_material = ShaderMaterial.new()
+	_shader_material.shader = CAT_SHADER
+	_shader_material.set_shader_parameter("pattern_mask", PATTERN_MASK)
+	_shader_material.set_shader_parameter("striped_mask", STRIPED_MASK)
+	material = _shader_material
+	Game.apply_shader_params(_shader_material)
+	_sync_facing_shader()
+
+	# Ensure idle animation plays once and ends on eyes-open frame 0
+	if sprite_frames != null and sprite_frames.has_animation("cat_idle"):
+		sprite_frames.set_animation_loop("cat_idle", false)
+
+	# Create tracked one-shot timers
+	_pause_timer = Timer.new()
+	_pause_timer.one_shot = true
+	_pause_timer.name = "PauseTimer"
+	add_child(_pause_timer)
+	_pause_timer.timeout.connect(_on_pause_timer_timeout)
+
+	_idle_anim_timer = Timer.new()
+	_idle_anim_timer.one_shot = true
+	_idle_anim_timer.name = "IdleAnimTimer"
+	add_child(_idle_anim_timer)
+	_idle_anim_timer.timeout.connect(_play_idle_animation)
+
+	# Connect signals
 	animation_finished.connect(_on_animation_finished)
-	
-	# Set initial random direction and duration
+	Game.appearance_changed.connect(_on_appearance_changed)
+	var vp := get_viewport()
+	if vp != null:
+		vp.size_changed.connect(_on_viewport_size_changed)
+
+	# Size & place cat on the taskbar
+	resize_sprite()
+	place_at_starting_position()
+	Game.update_passthrough(self)
+
+	# Kick off initial behavior
 	start_random_movement()
 
-func resize_sprite():
-	# Get current viewport size
-	var viewport_size = get_viewport_rect().size
-	screen_width = viewport_size.x
-	
-	# Calculate the scale factor based on viewport height
-	var target_height = viewport_size.y * size_percentage
-	var scale_factor = target_height / Game.SPRITE_SIZE
-	
-	# Apply the new scale
+func _sync_facing_shader() -> void:
+	if _shader_material != null:
+		_shader_material.set_shader_parameter("flip_calico", not flip_h)
+
+func _on_appearance_changed() -> void:
+	Game.apply_shader_params(_shader_material)
+	_sync_facing_shader()
+	resize_sprite()
+	_sync_to_screen_bounds(true)
+	Game.update_passthrough(self)
+
+func _on_viewport_size_changed() -> void:
+	resize_sprite()
+	_sync_to_screen_bounds(true)
+	Game.update_passthrough(self)
+
+func resize_sprite() -> void:
+	var vp := get_viewport()
+	var vp_height: float = vp.get_visible_rect().size.y if vp != null else 720.0
+	if vp_height <= 0.0:
+		vp_height = 720.0
+	var target_height: float = vp_height * Game.size_percentage
+	var scale_factor: float = maxf(target_height / Game.SPRITE_SIZE, 0.5)
 	scale = Vector2(scale_factor, scale_factor)
 
-func place_at_starting_position():
-	# Get usable screen area (excludes taskbar)
-	var usable_rect = DisplayServer.screen_get_usable_rect()
-	screen_width = usable_rect.size.x
-	screen_height = usable_rect.size.y
-	
-	# Position the cat above the taskbar
-	position = Vector2(screen_width / 2, screen_height - (scale.y * Game.SPRITE_SIZE / 2))
+func get_horizontal_bounds() -> Vector2:
+	var half_w := Game.CAT_WIDTH * scale.x
+	var min_x := usable_bounds.position.x + half_w
+	var max_x := usable_bounds.end.x - half_w
+	if max_x < min_x:
+		var mid := usable_bounds.position.x + usable_bounds.size.x * 0.5
+		return Vector2(mid, mid)
+	return Vector2(min_x, max_x)
 
-func _process(delta):
-	if is_moving:
-		# Update timer
-		move_timer += delta
-		
-		# Check if current movement is complete
-		if move_timer >= move_duration:
-			start_random_movement()
-		
-		# Move the sprite
-		position.x += direction.x * move_speed * delta
-		
-		# Keep within screen bounds
-		if position.x < 0:
-			position.x = 0
-			direction.x *= -1 # Reverse direction
-		elif position.x > screen_width:
-			position.x = screen_width
-			direction.x *= -1 # Reverse direction
-		
-		Game._calculate_passthrough_area(self)
+func _sync_to_screen_bounds(clamp_x: bool = true) -> void:
+	usable_bounds = Game.get_local_usable_rect(get_viewport())
+	var half_h := (Game.SPRITE_SIZE * 0.5) * scale.y
+	position.y = usable_bounds.end.y - half_h
+	if clamp_x:
+		var bounds := get_horizontal_bounds()
+		position.x = clampf(position.x, bounds.x, bounds.y)
 
-func clear_idle_animation_timer():
-	# Properly clear any existing idle animation timer
-	if idle_animation_timer != null:
-		if idle_animation_timer.timeout.is_connected(Callable(self, "_play_random_idle_animation")):
-			idle_animation_timer.timeout.disconnect(Callable(self, "_play_random_idle_animation"))
-		idle_animation_timer = null
+func place_at_starting_position() -> void:
+	usable_bounds = Game.get_local_usable_rect(get_viewport())
+	var half_h := (Game.SPRITE_SIZE * 0.5) * scale.y
+	var bounds := get_horizontal_bounds()
+	var center_x := usable_bounds.position.x + usable_bounds.size.x * 0.5
+	position = Vector2(clampf(center_x, bounds.x, bounds.y), usable_bounds.end.y - half_h)
 
-func start_random_movement():
-	# Reset timer
-	move_timer = 0
-	
-	# Random movement duration between 1 and 5 seconds
-	move_duration = randf_range(1.0, 3.0)
-	
-	# Equal chance (1/3) to move left, stay still, or move right
-	var random_choice = randi() % 3 # Generates 0, 1, or 2
-	
-	# Always clear any pending idle animations
-	clear_idle_animation_timer()
-	
-	# Reset animation state
-	is_animation_playing = false
-	
-	if random_choice == 0 or is_moving: # Stay still
-		direction.x = 0
-		is_moving = false
-		stop() # Stop animation initially when idle
-		
-		# Start the random idle animation system
-		_start_random_idle_animations()
-	elif random_choice == 1: # Move left
-		direction.x = -1
-		is_moving = true
-		is_animation_playing = true  # Mark that we're in a moving animation
-		#play("cat_walk")  # Uncomment this to play the walk animation
-		flip_h = false
-	else: # Move right
-		direction.x = 1
-		is_moving = true
-		is_animation_playing = true  # Mark that we're in a moving animation
-		#play("cat_walk")  # Uncomment this to play the walk animation
-		flip_h = true
-	
-	# If we're in idle state, create a timer to restart movement after a pause
-	if !is_moving:
-		var pause_timer = get_tree().create_timer(randf_range(2.0, 4.0))
-		pause_timer.timeout.connect(func(): start_random_movement())
+func reset_position() -> void:
+	place_at_starting_position()
+	_enter_idle_state()
+	Game.update_passthrough(self)
 
-# Function to start the idle animation system
-func _start_random_idle_animations():
-	if is_moving:
-		return  # Don't start idle animations if we're moving
-		
-	# Create first random idle animation timer
-	idle_animation_timer = get_tree().create_timer(randf_range(0.5, 1.5))
-	idle_animation_timer.timeout.connect(Callable(self, "_play_random_idle_animation"))
+func _process(delta: float) -> void:
+	# Periodically detect taskbar resize/move
+	_usable_rect_check_accum += delta
+	if _usable_rect_check_accum >= USABLE_RECT_CHECK_INTERVAL:
+		_usable_rect_check_accum = 0.0
+		var new_usable := Game.get_local_usable_rect(get_viewport())
+		if not new_usable.is_equal_approx(usable_bounds):
+			_sync_to_screen_bounds(true)
+			Game.update_passthrough(self)
 
-func _on_animation_finished():
-	if animation == "cat_idle" and !is_moving:
-		is_animation_playing = false
-		
-		# Schedule next random idle animation if we're still in idle state
-		if idle_animation_timer == null:
-			idle_animation_timer = get_tree().create_timer(randf_range(1.0, 3.0))
-			idle_animation_timer.timeout.connect(Callable(self, "_play_random_idle_animation"))
-		
-# Function to play a random idle animation
-func _play_random_idle_animation():
-	# Double-check that we're not moving before playing an idle animation
-	if is_moving:
+	if is_dragging or not is_moving:
 		return
-		
-	if !is_animation_playing:
-		# Play idle animation
+
+	move_timer += delta
+	if move_timer >= move_duration:
+		start_random_movement()
+		return
+
+	var walk_speed := WALK_SPEED_PER_SCALE * scale.x
+	position.x += direction.x * walk_speed * delta
+
+	var bounds := get_horizontal_bounds()
+	if position.x <= bounds.x:
+		position.x = bounds.x
+		direction.x = 1.0
+		flip_h = true
+		_sync_facing_shader()
+	elif position.x >= bounds.y:
+		position.x = bounds.y
+		direction.x = -1.0
+		flip_h = false
+		_sync_facing_shader()
+
+	Game.update_passthrough(self)
+
+func _stop_timers() -> void:
+	if _pause_timer != null:
+		_pause_timer.stop()
+	if _idle_anim_timer != null:
+		_idle_anim_timer.stop()
+
+func _on_pause_timer_timeout() -> void:
+	if not is_dragging:
+		start_random_movement()
+
+func start_random_movement() -> void:
+	if is_dragging:
+		return
+
+	move_timer = 0.0
+	_stop_timers()
+
+	# If we were moving, prefer pausing next for natural rhythm
+	if is_moving:
+		_enter_idle_state()
+		return
+
+	var random_choice := randi() % 3 # 0 = stay idle, 1 = walk left, 2 = walk right
+	if random_choice == 0:
+		_enter_idle_state()
+	elif random_choice == 1:
+		_start_walk(-1)
+	else:
+		_start_walk(1)
+
+func _enter_idle_state() -> void:
+	_stop_timers()
+	direction.x = 0.0
+	is_moving = false
+	animation = "cat_idle"
+	stop()
+	frame = 0
+
+	if _idle_anim_timer != null:
+		_idle_anim_timer.start(randf_range(0.5, 1.5))
+	if _pause_timer != null:
+		_pause_timer.start(randf_range(2.0, 4.5))
+
+func _start_walk(dir: int) -> void:
+	_stop_timers()
+	move_timer = 0.0
+	move_duration = randf_range(4.0, 9.0)
+	direction.x = -1.0 if dir < 0 else 1.0
+	is_moving = true
+	flip_h = direction.x > 0.0
+	_sync_facing_shader()
+	play("cat_walk")
+
+func _on_animation_finished() -> void:
+	if is_moving or is_dragging:
+		return
+	if animation == "cat_idle":
+		frame = 0
+		if _idle_anim_timer != null and _idle_anim_timer.is_stopped():
+			_idle_anim_timer.start(randf_range(1.2, 3.0))
+
+func _play_idle_animation() -> void:
+	if is_moving or is_dragging:
+		return
+	if sprite_frames != null and sprite_frames.has_animation("cat_idle"):
 		sprite_frames.set_animation_loop("cat_idle", false)
+		frame = 0
 		play("cat_idle")
-		is_animation_playing = true
-		
-		# Clear the timer reference since it's completed
-		idle_animation_timer = null
+
+func _is_point_on_cat(pt: Vector2) -> bool:
+	var half_w := Game.CAT_WIDTH * scale.x
+	var top := position.y - Game.CAT_HEIGHT * scale.y
+	var bottom := position.y + (Game.SPRITE_SIZE * 0.5) * scale.y
+	return pt.x >= position.x - half_w and pt.x <= position.x + half_w and pt.y >= top and pt.y <= bottom
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			if _is_point_on_cat(mb.position):
+				customize_requested.emit()
+				get_viewport().set_input_as_handled()
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed and _is_point_on_cat(mb.position):
+				if mb.double_click:
+					_pointer_down = false
+					is_dragging = false
+					customize_requested.emit()
+					get_viewport().set_input_as_handled()
+					return
+				_pointer_down = true
+				_drag_press_pos = mb.position
+				_drag_offset_x = position.x - mb.position.x
+			elif not mb.pressed:
+				if is_dragging:
+					is_dragging = false
+					_pointer_down = false
+					_enter_idle_state()
+					Game.update_passthrough(self)
+					get_viewport().set_input_as_handled()
+				elif _pointer_down:
+					_pointer_down = false
+					# Quick click = pet the cat (sit & play blink/tail wag)
+					_enter_idle_state()
+					_play_idle_animation()
+					get_viewport().set_input_as_handled()
+	elif event is InputEventMouseMotion and _pointer_down:
+		var mm := event as InputEventMouseMotion
+		if not is_dragging and absf(mm.position.x - _drag_press_pos.x) >= DRAG_THRESHOLD:
+			is_dragging = true
+			_stop_timers()
+			is_moving = false
+			animation = "cat_idle"
+			stop()
+			frame = 0
+		if is_dragging:
+			var bounds := get_horizontal_bounds()
+			position.x = clampf(mm.position.x + _drag_offset_x, bounds.x, bounds.y)
+			Game.update_passthrough(self)
+			get_viewport().set_input_as_handled()
