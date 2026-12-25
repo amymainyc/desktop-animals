@@ -3,7 +3,7 @@
 [ext_resource type="Script" uid="uid://caiciq2mxk6qi" path="res://src/Main.gd" id="1_main"]
 [ext_resource type="Script" uid="uid://cuwp7hddcxy64" path="res://src/Animal.gd" id="3_sb48q"]
 [ext_resource type="Texture2D" uid="uid://ba5kmr87r0o3e" path="res://assets/cat_white.png" id="3_t88pq"]
-[ext_resource type="Script" uid="uid://cbggu4vyeej0m" path="res://src/CustomizerWindow.gd" id="4_custom"]
+[ext_resource type="Script" uid="uid://cbggu4vyeej0m" path="res://src/ui/CustomizerWindow.gd" id="4_custom"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_sb48q"]
 atlas = ExtResource("3_t88pq")
